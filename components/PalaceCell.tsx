@@ -17,52 +17,28 @@ interface PalaceCellProps {
   onStarClick?: (star: Star) => void;
   isSelected?: boolean;
   isSanFang?: boolean;
+  isYunxianActive?: boolean;
   delay?: number;
-  /** 叠加四化：星名 → 四化类型（'禄'/'权'/'科'/'忌'） */
-  overlayStarSiHua?: Record<string, string>;
-  /** 叠加标签：'年'（流年）或 '限'（大限） */
-  overlayLabel?: string;
-  /** 点击叠加四化 badge 回调 */
-  onSiHuaClick?: (starName: string, siHua: string) => void;
 }
 
-const SIHUA_STYLES: Record<string, string> = {
-  '禄': 'text-emerald-400 bg-emerald-500/10 border-emerald-500/30',
-  '权': 'text-blue-400 bg-blue-500/10 border-blue-500/30',
-  '科': 'text-yellow-400 bg-yellow-500/10 border-yellow-500/30',
-  '忌': 'text-red-400 bg-red-500/10 border-red-500/30',
-};
-
-const SiHuaBadge = ({
-  siHua,
-  overlay,
-  label,
-  onClick,
-}: {
-  siHua: string;
-  overlay?: boolean;
-  label?: string;
-  onClick?: (e: React.MouseEvent) => void;
-}) => {
-  return (
-    <span
-      className={clsx(
-        'inline-flex items-center text-[8px] px-1 rounded-full border leading-none py-px font-bold ml-1 flex-shrink-0',
-        SIHUA_STYLES[siHua],
-        overlay && 'border-dashed opacity-80',
-        onClick && 'cursor-pointer hover:opacity-100',
-      )}
-      onClick={onClick}
-    >
-      {overlay && label && <span className="mr-px opacity-70">{label}</span>}
-      {siHua}
-    </span>
-  );
+// 主星配色（参考文墨天机：各星曜固定色，一眼区分星系）
+const MAJOR_STAR_COLORS: Record<string, string> = {
+  '紫微': '#B03A5B', // 帝王星 · 紫红
+  '天机': '#2E8B74', // 智多星 · 青绿
+  '太阳': '#D64545', // 贵气星 · 朱红
+  '武曲': '#B8860B', // 财星 · 金黄
+  '天府': '#3D5A80', // 库星 · 藏蓝
+  '太阴': '#5B7FA6', // 月亮星 · 月蓝
+  '贪狼': '#C2557D', // 桃花星 · 桃红
+  '巨门': '#3F6B8C', // 口舌星 · 玄青
+  '天相': '#4E8D6E', // 印星 · 玉绿
+  '天梁': '#8C6A2F', // 荫星 · 褐金
+  '七杀': '#A63D40', // 将星 · 暗红
+  '破军': '#6B4E8C', // 耗星 · 黛紫
 };
 
 export default function PalaceCell({
-  palace, onClick, onStarClick, isSelected, isSanFang, delay = 0,
-  overlayStarSiHua, overlayLabel, onSiHuaClick, shierShen,
+  palace, onClick, onStarClick, isSelected, isSanFang, isYunxianActive, delay = 0, shierShen,
 }: PalaceCellProps) {
   const { branch, stem, name, stars, daXianAge, isCurrentDaXian, isMingGong, isShenGong } = palace;
   const ganzhi = `${STEMS[stem]}${BRANCHES[branch]}`;
@@ -85,6 +61,8 @@ export default function PalaceCell({
           ? 'rgba(147,51,234,0.08)'
           : isSelected
           ? 'rgba(37,99,235,0.18)'
+          : isYunxianActive
+          ? 'rgba(99,102,241,0.12)'
           : isSanFang
           ? 'rgba(37,99,235,0.09)'
           : isMingGong
@@ -94,6 +72,8 @@ export default function PalaceCell({
           ? 'inset 3px 0 0 rgba(147,51,234,0.5)'
           : isSelected
           ? 'inset 0 0 0 1.5px rgba(37,99,235,0.7)'
+          : isYunxianActive
+          ? 'inset 0 0 0 1.5px rgba(99,102,241,0.6)'
           : isSanFang
           ? 'inset 0 0 0 1px rgba(37,99,235,0.4)'
           : 'none',
@@ -103,7 +83,7 @@ export default function PalaceCell({
       {daXianAge && (
         <div className={clsx(
           'absolute top-1 right-1 text-[9px] font-mono tabular-nums',
-          isCurrentDaXian ? 'text-purple-400' : ''
+          isCurrentDaXian ? 'text-purple-600' : ''
         )}
           style={!isCurrentDaXian ? { color: 'var(--t-faint)', opacity: 0.75 } : undefined}
         >
@@ -113,8 +93,8 @@ export default function PalaceCell({
 
       {/* 宫名行 */}
       <div className="flex items-center gap-1 mb-0.5 pr-8">
-        <span className={clsx('text-[10px] font-medium tracking-wide',
-          isMingGong ? 'text-amber-500' : isShenGong ? 'text-sky-500' : ''
+        <span className={clsx('text-[11px] font-medium tracking-wide',
+          isMingGong ? 'text-amber-600' : isShenGong ? 'text-sky-600' : ''
         )}
           style={!isMingGong && !isShenGong ? { color: 'var(--t-faint)' } : undefined}
         >
@@ -129,39 +109,29 @@ export default function PalaceCell({
       </div>
 
       {/* 干支 */}
-      <div className="text-[9px] font-mono mb-1" style={{ color: 'var(--t-faint)', opacity: 0.75 }}>{ganzhi}</div>
+      <div className="text-[10px] font-mono mb-1" style={{ color: 'var(--t-faint)', opacity: 0.85 }}>{ganzhi}</div>
 
       {/* 主星 */}
       <div className="flex flex-col gap-0.5 flex-1">
         {majorStars.length === 0 && (
-          <span className="text-[10px] italic" style={{ color: 'var(--t-faint)', opacity: 0.6 }}>空宫</span>
+          <span className="text-[11px] italic" style={{ color: 'var(--t-faint)', opacity: 0.7 }}>空宫</span>
         )}
         {majorStars.map((star) => {
-          const overlaySiHua = overlayStarSiHua?.[star.name];
           return (
             <div
               key={star.name}
               className="flex items-center"
               onClick={e => { e.stopPropagation(); onStarClick?.(star); }}
             >
-              <span className={clsx(
-                'text-[13px] leading-tight font-bold tracking-tight cursor-pointer hover:brightness-125 transition-all',
-                star.brightness === 'bright' ? 'text-amber-300' : star.brightness === 'dim' ? 'text-amber-700/80' : 'text-amber-500',
-              )}>
+              <span
+                className={clsx(
+                  'text-[14px] leading-tight font-bold tracking-tight',
+                  star.brightness === 'dim' ? 'opacity-65' : '',
+                )}
+                style={{ color: MAJOR_STAR_COLORS[star.name] ?? 'var(--t-text)' }}
+              >
                 {star.name}
               </span>
-              {star.siHua && <SiHuaBadge siHua={star.siHua} />}
-              {overlaySiHua && (
-                <SiHuaBadge
-                  siHua={overlaySiHua}
-                  overlay
-                  label={overlayLabel}
-                  onClick={e => {
-                    e.stopPropagation();
-                    onSiHuaClick?.(star.name, overlaySiHua);
-                  }}
-                />
-              )}
             </div>
           );
         })}
@@ -170,26 +140,11 @@ export default function PalaceCell({
       {/* 吉星 */}
       {luckyStars.length > 0 && (
         <div className="flex flex-wrap gap-x-1 mt-0.5">
-          {luckyStars.map(s => {
-            const overlaySiHua = overlayStarSiHua?.[s.name];
-            return (
-              <span key={s.name} className="inline-flex items-center text-[9px] text-sky-500/70 leading-tight">
-                {s.name}
-                {s.siHua && <SiHuaBadge siHua={s.siHua} />}
-                {overlaySiHua && (
-                  <SiHuaBadge
-                    siHua={overlaySiHua}
-                    overlay
-                    label={overlayLabel}
-                    onClick={e => {
-                      e.stopPropagation();
-                      onSiHuaClick?.(s.name, overlaySiHua);
-                    }}
-                  />
-                )}
-              </span>
-            );
-          })}
+          {luckyStars.map(s => (
+            <span key={s.name} className="inline-flex items-center text-[10px] text-sky-600/80 leading-tight">
+              {s.name}
+            </span>
+          ))}
         </div>
       )}
 
@@ -197,8 +152,8 @@ export default function PalaceCell({
       {shaStars.length > 0 && (
         <div className="flex flex-wrap gap-x-1">
           {shaStars.map(s => (
-            <span key={s.name} className="text-[9px] text-red-500/60 leading-tight">
-              {s.name}{s.siHua && <SiHuaBadge siHua={s.siHua} />}
+            <span key={s.name} className="text-[10px] text-red-600/70 leading-tight">
+              {s.name}
             </span>
           ))}
         </div>
@@ -208,8 +163,8 @@ export default function PalaceCell({
       {minorStars.length > 0 && (
         <div className="flex flex-wrap gap-x-1">
           {minorStars.map(s => (
-            <span key={s.name} className="text-[9px] leading-tight" style={{ color: 'var(--t-faint)', opacity: 0.75 }}>
-              {s.name}{s.brightnessRaw ? `[${s.brightnessRaw}]` : ''}{s.siHua && <SiHuaBadge siHua={s.siHua} />}
+            <span key={s.name} className="text-[10px] leading-tight" style={{ color: 'var(--t-faint)', opacity: 0.85 }}>
+              {s.name}{s.brightnessRaw ? `[${s.brightnessRaw}]` : ''}
             </span>
           ))}
         </div>

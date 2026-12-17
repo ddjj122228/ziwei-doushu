@@ -29,6 +29,7 @@ const TOPICS = [
   { key: 'wealth',      label: '财运' },
   { key: 'health',      label: '健康' },
   { key: 'personality', label: '性格' },
+  { key: 'summary',    label: '总评' },
 ] as const;
 
 const TOPIC_PROMPTS: Record<string, string> = {
@@ -126,7 +127,15 @@ const TOPIC_PROMPTS: Record<string, string> = {
 与他人互动方式、待人处世风格。
 
 **【优势与人生课题】**
-天赋优势，以及需要面对的人生功课。`,
+天赋优势，以及需要面对的人生课题。`,
+
+  summary: `请基于本次对话中前面所有维度的解读（命格、感情、事业、财运、健康、性格），写一段「总评」。输出分两段：先把六个维度的专业论断（术语、格局名、星曜组合、四化飞星）全部汇总在一起，再把所有白话翻译汇总在一起。结构如下：
+
+**【专业层·六维汇总】**
+把前面六个维度中的专业论断全部汇总：命宫主星与格局定性、三方四正联动、大限流年走势、四化飞星方向（化禄/化权/化科/化忌各落何宫何星）、关键转折期。用术数表述，不解释术语，把六个维度的专业结论串成一段连贯的专业总述。
+
+**【白话层·总评】**
+把前面六个维度的白话翻译全部汇总，用大白话把整盘命运揉成一段连贯的整体画像：性格底色、事业方向、感情模式、财运节奏、健康隐患之间的关系与整体节奏。写"一个完整的人"，不是列清单。最后一句温暖、具体、可执行的话收尾。`,
 };
 
 const PALACE_ROLES: Record<string, string> = {
@@ -187,6 +196,8 @@ export default function InsightPanel({ chart, selectedPalace, selectedSiHua }: I
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [activeTopic, setActiveTopic] = useState<string>('overview');
+  /** 解读模式：plain=通俗（术语+白话双层），pro=专业（纯术数表述） */
+  const [mode, setMode] = useState<'plain' | 'pro'>('plain');
   const messagesRef = useRef<Message[]>([]); // always-current copy for closures
   const loadingRef = useRef(false);
   const autoLoaded = useRef(false);
@@ -279,40 +290,14 @@ ${selectedSiHua.starName}化${selectedSiHua.siHua}落在【${palaceName}】，�
       const res = await fetch('/api/interpret', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chart, messages: apiMessages }),
+        body: JSON.stringify({ chart, messages: apiMessages, mode }),
       });
-      if (res.status === 404) throw new Error('api-missing');
       if (!res.ok) throw new Error('请求失败');
-      if (!res.body) throw new Error('无响应流');
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let assistantText = '';
-
-      setMessages(prev => [...prev, { role: 'assistant', content: '' }]);
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const chunk = decoder.decode(value, { stream: true });
-        for (const line of chunk.split('\n')) {
-          if (!line.startsWith('data: ')) continue;
-          const data = line.slice(6);
-          if (data === '[DONE]') break;
-          try {
-            const delta = JSON.parse(data).delta?.text ?? '';
-            assistantText += delta;
-            setMessages(prev => {
-              const updated = [...prev];
-              updated[updated.length - 1] = { role: 'assistant', content: assistantText };
-              return updated;
-            });
-          } catch { /* skip */ }
-        }
-      }
+      const data = await res.json();
+      const text = data.text || data.error || '（空响应）';
+      setMessages(prev => [...prev, { role: 'assistant', content: text }]);
     } catch (e) {
-      const missing = e instanceof Error && e.message === 'api-missing';
-      setMessages(prev => [...prev, { role: 'assistant', content: missing ? '开源版不含 AI 解读接口（/api/interpret），需要你自己实现后才能用，详见 README「快速开始」。排盘本身不需要任何 API Key。' : '解读失败，请稍后重试。' }]);
+      setMessages(prev => [...prev, { role: 'assistant', content: '解读失败，请稍后重试。' }]);
     } finally {
       setLoading(false);
       loadingRef.current = false;
@@ -351,7 +336,7 @@ ${selectedSiHua.starName}化${selectedSiHua.siHua}落在【${palaceName}】，�
 
       {/* ── Topic buttons ── */}
       <div className="flex-shrink-0 px-2 pt-2.5 pb-2" style={{ borderBottom: '1px solid var(--t-border)' }}>
-        <div className="grid grid-cols-6 gap-1">
+        <div className="grid grid-cols-7 gap-1">
           {TOPICS.map(t => {
             const isActive = activeTopic === t.key;
             return (
@@ -370,6 +355,25 @@ ${selectedSiHua.starName}化${selectedSiHua.siHua}落在【${palaceName}】，�
               </button>
             );
           })}
+        </div>
+        {/* 通俗 / 专业 模式切换 */}
+        <div className="flex items-center justify-between mt-2 px-0.5">
+          <span className="text-[9px]" style={{ color: 'var(--t-faint)' }}>解读风格</span>
+          <div className="flex rounded-lg overflow-hidden" style={{ border: '1px solid var(--t-border)' }}>
+            {(['plain', 'pro'] as const).map(m => (
+              <button
+                key={m}
+                onClick={() => setMode(m)}
+                className="px-2.5 py-1 text-[10px] font-medium transition-all duration-150"
+                style={{
+                  background: mode === m ? 'rgba(212,168,67,0.15)' : 'transparent',
+                  color: mode === m ? 'var(--t-gold)' : 'var(--t-faint)',
+                }}
+              >
+                {m === 'plain' ? '通俗' : '专业'}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 

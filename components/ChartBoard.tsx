@@ -2,16 +2,18 @@
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import type { ZiweiChart, Palace, Star } from '@/lib/ziwei/types';
-import { BRANCHES, STEMS } from '@/lib/ziwei/constants';
+import { BRANCHES } from '@/lib/ziwei/constants';
 import { boshiShenName, jiangQianShenName, suiQianShenName } from '@/lib/ziwei/shier-shen';
 import PalaceCell from './PalaceCell';
-import TimeNav, { type TimeView, getYearStemIndex, buildSiHuaOverlay } from './TimeNav';
+import TimeNav from './TimeNav';
+import { initial, position, period, type Selection } from '@/lib/ziwei/yunxian-position';
+import { CHILDHOOD_DAXIAN_INDEX, getDaXianIndexForYear } from '@/lib/ziwei/yunxian-context';
+import { getYearBranchIndex } from '@/lib/ziwei/sihua';
 
 interface ChartBoardProps {
   chart: ZiweiChart;
   onStarSelect?: (star: Star, palace: Palace) => void;
   onPalaceSelect?: (palace: Palace) => void;
-  onSiHuaClick?: (starName: string, siHua: string, view: TimeView) => void;
 }
 
 const BRANCH_GRID_POS: Record<number, [number, number]> = {
@@ -53,34 +55,30 @@ function getSanFangSiZheng(branch: number): [number, number, number, number] {
 
 const ANIMATION_ORDER = [5, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3, 4];
 
-export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHuaClick }: ChartBoardProps) {
+export default function ChartBoard({ chart, onStarSelect, onPalaceSelect }: ChartBoardProps) {
   const [selectedBranch, setSelectedBranch] = useState<number | null>(null);
-  const [timeView, setTimeView] = useState<TimeView>('mingpan');
-  const [liunianYear, setLiunianYear] = useState<number>(new Date().getFullYear());
+  const [selection, setSelection] = useState<Selection>(() => initial(chart));
 
   const palaceMap: Record<number, Palace> = {};
   chart.palaces.forEach(p => { palaceMap[p.branch] = p; });
 
-  // 计算当前叠加四化数据（大限或流年）
-  const currentDx = chart.daXians[chart.currentDaXianIndex];
-  const overlayData: Record<string, string> = (() => {
-    if (timeView === 'daxian' && currentDx) {
-      const dxPalace = chart.palaces.find(p => p.branch === currentDx.palaceBranch);
-      if (dxPalace) return buildSiHuaOverlay(dxPalace.stem);
-    }
-    if (timeView === 'liunian') {
-      return buildSiHuaOverlay(getYearStemIndex(liunianYear));
-    }
-    return {};
-  })();
-  const overlayLabel = timeView === 'daxian' ? '限' : timeView === 'liunian' ? '年' : undefined;
+  // 运限高亮：点击时间矩阵后命盘对应宫位即时亮起
+  const yunxianBranch = position(chart, selection);
+  const yunxianPalace = yunxianBranch != null ? palaceMap[yunxianBranch] : null;
+  const place = yunxianPalace
+    ? `${BRANCHES[yunxianPalace.branch]}宫 · ${yunxianPalace.name}`
+    : '本命盘';
 
   // 十二神煞只在展示层计算：岁前/将前按当前视图支，博士始终按生年干与性别。
-  const shierShenAnchor = timeView === 'liunian'
-    ? (((liunianYear - 4) % 12) + 12) % 12
-    : timeView === 'daxian' && currentDx
-    ? currentDx.palaceBranch
-    : chart.lunarInfo.yearBranch;
+  const shierShenAnchor =
+    (selection.view === 'liunian' || selection.view === 'xiaoxian' ||
+     selection.view === 'liuyue' || selection.view === 'liuri' || selection.view === 'liushi')
+      ? getYearBranchIndex(selection.year)
+      : selection.view === 'daxian'
+      ? (period(chart, selection.year) === CHILDHOOD_DAXIAN_INDEX
+         ? chart.mingGongBranch
+         : chart.daXians[period(chart, selection.year)]?.palaceBranch ?? chart.lunarInfo.yearBranch)
+      : chart.lunarInfo.yearBranch;
 
   const handlePalaceClick = (branch: number) => {
     const isDeselecting = selectedBranch === branch;
@@ -97,15 +95,6 @@ export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHu
 
   return (
     <div className="w-full select-none">
-      {/* 时间导航轴 */}
-      <TimeNav
-        chart={chart}
-        view={timeView}
-        liunianYear={liunianYear}
-        onViewChange={setTimeView}
-        onYearChange={setLiunianYear}
-      />
-
       {/* 命盘标题 */}
       <motion.div
         initial={{ opacity: 0, y: -8 }}
@@ -116,7 +105,7 @@ export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHu
           Zi Wei Dou Shu
         </div>
         <h2 className="text-sm tracking-[0.25em] font-medium" style={{ color: 'var(--t-gold)' }}>
-          {chart.birthInfo.name ? `${chart.birthInfo.name} · ` : ''}紫微斗数命盘
+          {chart.birthInfo.name ? `${chart.birthInfo.name} · ` : ''}紫微天机
         </h2>
       </motion.div>
 
@@ -149,10 +138,8 @@ export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHu
                 onStarClick={(star) => onStarSelect?.(star, palace)}
                 isSelected={selectedBranch === branch}
                 isSanFang={!!(sanFangSet?.has(branch) && selectedBranch !== branch)}
+                isYunxianActive={yunxianBranch === branch}
                 delay={i * 0.04}
-                overlayStarSiHua={Object.keys(overlayData).length > 0 ? overlayData : undefined}
-                overlayLabel={overlayLabel}
-                onSiHuaClick={(starName, siHua) => onSiHuaClick?.(starName, siHua, timeView)}
               />
             </div>
           );
@@ -179,16 +166,35 @@ export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHu
             </div>
           </div>
 
-          {chart.currentDaXianIndex >= 0 && (() => {
-            const dx = chart.daXians[chart.currentDaXianIndex];
-            return (
-              <div className="border border-purple-500/30 rounded-lg px-3 py-1.5 text-center"
-                style={{ background: 'rgba(147,51,234,0.06)' }}>
-                <div className="text-[8px] text-purple-500/80 mb-0.5 tracking-wider">当前大限</div>
-                <div className="text-[12px] text-purple-400 font-medium tabular-nums">{dx.startAge}–{dx.endAge}岁</div>
-                <div className="text-[9px] text-purple-500/60">{dx.palaceName}</div>
-              </div>
-            );
+          {(() => {
+            const dxIndex = selection.view === 'daxian'
+              ? period(chart, selection.year)
+              : selection.view === 'mingpan'
+              ? chart.currentDaXianIndex
+              : getDaXianIndexForYear(chart, selection.year);
+            if (dxIndex === CHILDHOOD_DAXIAN_INDEX) {
+              return (
+                <div className="border border-purple-500/30 rounded-lg px-3 py-1.5 text-center"
+                  style={{ background: 'rgba(147,51,234,0.06)' }}>
+                  <div className="text-[8px] text-purple-500/80 mb-0.5 tracking-wider">童限</div>
+                  <div className="text-[9px] text-purple-500/60">起限前大运</div>
+                </div>
+              );
+            }
+            if (dxIndex >= 0) {
+              const dx = chart.daXians[dxIndex];
+              return (
+                <div className="border border-purple-500/30 rounded-lg px-3 py-1.5 text-center"
+                  style={{ background: 'rgba(147,51,234,0.06)' }}>
+                  <div className="text-[8px] text-purple-500/80 mb-0.5 tracking-wider">
+                    {selection.view === 'daxian' ? '所选大限' : '所属大限'}
+                  </div>
+                  <div className="text-[12px] text-purple-400 font-medium tabular-nums">{dx.startAge}–{dx.endAge}岁</div>
+                  <div className="text-[9px] text-purple-500/60">{dx.palaceName}</div>
+                </div>
+              );
+            }
+            return null;
           })()}
 
           <div className="text-[8px] text-center leading-relaxed font-mono" style={{ color: 'var(--t-faint)', opacity: 0.75 }}>
@@ -274,25 +280,14 @@ export default function ChartBoard({ chart, onStarSelect, onPalaceSelect, onSiHu
         </AnimatePresence>
       </div>
 
-      {/* 图例 */}
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ delay: 0.7 }}
-        className="mt-3 flex items-center justify-center gap-2 text-[9px] flex-wrap"
-      >
-        {[
-          { h: '化禄', c: 'text-emerald-500 border-emerald-500/30' },
-          { h: '化权', c: 'text-blue-500 border-blue-500/30' },
-          { h: '化科', c: 'text-yellow-500 border-yellow-500/30' },
-          { h: '化忌', c: 'text-red-500 border-red-500/30' },
-        ].map(({ h, c }) => (
-          <span key={h} className={`border px-1.5 py-0.5 rounded-full font-medium ${c}`}>{h}</span>
-        ))}
-        <span className="px-1.5 py-0.5 rounded-full" style={{ color: 'var(--t-faint)', border: '1px solid var(--t-border)' }}>
-          点击宫位看三方四正
-        </span>
-      </motion.div>
+      {/* 时间导航轴：盘下方 大限/流年/小限/流月/流日/流时 五行矩阵 */}
+      <TimeNav
+        chart={chart}
+        value={selection}
+        onChange={setSelection}
+        place={place}
+      />
+
     </div>
   );
 }

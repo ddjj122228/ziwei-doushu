@@ -1,19 +1,51 @@
 'use client';
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import type { BirthInfo } from '@/lib/ziwei/types';
 import { SHICHEN } from '@/lib/ziwei/constants';
 import { useTheme } from '@/components/ThemeProvider';
 import { PROVINCES } from '@/lib/ziwei/cities';
-import { formToBirthInfo, formToTrueSolarTime } from '@/lib/ziwei/share';
+import { formToBirthInfo, formToTrueSolarTime, validateLunarDate } from '@/lib/ziwei/share';
+
+/** 常用命主（localStorage 持久化） */
+interface SavedPerson {
+  id: string;
+  name: string;
+  form: BirthFormState;
+  savedAt: number;
+}
+
+const SAVED_KEY = 'ziwei-saved-persons';
+const MAX_SAVED = 12;
+
+function loadSavedPersons(): SavedPerson[] {
+  try {
+    const raw = localStorage.getItem(SAVED_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.filter((p: any) => p && p.form && p.form.year) : [];
+  } catch { return []; }
+}
+
+function persistSavedPersons(list: SavedPerson[]) {
+  try { localStorage.setItem(SAVED_KEY, JSON.stringify(list)); } catch { /* 隐私模式等场景忽略 */ }
+}
 
 export interface BirthFormState {
   name: string;
   year: string;
   month: string;
   day: string;
+  /** 公历/农历切换：'solar' 公历输入，'lunar' 农历输入（内部转公历排盘） */
+  calendarMode: 'solar' | 'lunar';
+  /** 农历闰月标记（仅 calendarMode='lunar' 时有效） */
+  isLeapMonth: boolean;
   clockHour: string;
   clockMinute: string;
+  /** 十二时辰模式：true=按时辰选，false=精确时分 */
+  shichenMode: boolean;
+  /** 时辰地支索引 0-11（子=0 … 亥=11），仅 shichenMode=true 时有效 */
+  shichenIndex: number;
   unknownTime: boolean;
   province: string;
   city: string;
@@ -48,8 +80,12 @@ export default function BirthForm({ onSubmit, loading, initialData, onFormSave, 
     year: initialData?.year ?? '',
     month: initialData?.month ?? '',
     day: initialData?.day ?? '',
+    calendarMode: initialData?.calendarMode ?? 'solar',
+    isLeapMonth: initialData?.isLeapMonth ?? false,
     clockHour: initialData?.clockHour ?? '8',
     clockMinute: initialData?.clockMinute ?? '0',
+    shichenMode: initialData?.shichenMode ?? false,
+    shichenIndex: initialData?.shichenIndex ?? 0,
     unknownTime: initialData?.unknownTime ?? false,
     province: initialData?.province ?? '',
     city: initialData?.city ?? '',
@@ -59,6 +95,47 @@ export default function BirthForm({ onSubmit, loading, initialData, onFormSave, 
 
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [submitAttempted, setSubmitAttempted] = useState(false);
+  const [saveToast, setSaveToast] = useState('');
+
+  // ─── 常用命主（localStorage 持久化） ───────────────────────
+  const [savedPersons, setSavedPersons] = useState<SavedPerson[]>(() => loadSavedPersons());
+
+  const loadPerson = useCallback((p: SavedPerson) => {
+    setForm({ ...p.form });
+    setTouched({});
+    setSubmitAttempted(false);
+    // 排盘场景：点芯片直接起盘（一键复盘）；合盘等 hideSubmit 场景只填表，由父级统一触发
+    if (!hideSubmit && p.form.year && p.form.month && p.form.day) {
+      const f = p.form;
+      const lunarValid = f.calendarMode === 'lunar'
+        ? validateLunarDate(parseInt(f.year), parseInt(f.month), f.isLeapMonth, parseInt(f.day))
+        : true;
+      if (lunarValid) onSubmit(formToBirthInfo(f));
+    }
+  }, [hideSubmit, onSubmit]);
+
+  const removePerson = useCallback((id: string) => {
+    setSavedPersons(prev => {
+      const next = prev.filter(p => p.id !== id);
+      persistSavedPersons(next);
+      return next;
+    });
+  }, []);
+
+  const saveCurrent = useCallback(() => {
+    // 至少填了年月日才允许存
+    if (!form.year || !form.month || !form.day) return;
+    const name = (form.name || '').trim() || `${form.year}-${form.month}-${form.day}`;
+    const timeKey = form.unknownTime ? -1 : (form.shichenMode ? `s${form.shichenIndex}` : `c${form.clockHour}:${form.clockMinute}`);
+    const birthKey = `${form.year}|${form.month}|${form.day}|${form.calendarMode}|${form.isLeapMonth ? 1 : 0}|${timeKey}|${form.gender}`;
+    // 同名同盘已存过 → 跳过
+    if (savedPersons.some(p => p.name === name && p.form && `${p.form.year}|${p.form.month}|${p.form.day}|${p.form.calendarMode}|${p.form.isLeapMonth ? 1 : 0}|${(p.form.unknownTime ? -1 : (p.form.shichenMode ? `s${p.form.shichenIndex}` : `c${p.form.clockHour}:${p.form.clockMinute}`))}|${p.form.gender}` === birthKey)) return;
+    const next = [{ id: `p_${Date.now()}`, name, form: { ...form }, savedAt: Date.now() }, ...savedPersons].slice(0, MAX_SAVED);
+    setSavedPersons(next);
+    persistSavedPersons(next);
+    setSaveToast(`已存「${name}」`);
+    window.setTimeout(() => setSaveToast(''), 2200);
+  }, [form, savedPersons]);
 
   // 表单状态变化时实时同步给父级（合盘等场景下父级靠这个收集双方数据）
   useEffect(() => {
@@ -76,21 +153,26 @@ export default function BirthForm({ onSubmit, loading, initialData, onFormSave, 
   const offsetMin = Math.round(solarTime.totalCorrectionMinutes);
   const shichenInfo = SHICHEN[branch];
 
-  // ─── 校验逻辑 ───────────────────────────────────────────
+  // ─── 校验逻辑 ───────────────────────────────────────────────
   const y = parseInt(form.year) || 0;
   const m = parseInt(form.month) || 0;
   const d = parseInt(form.day) || 0;
 
   const errors = {
     year: !form.year ? '请选择出生年份'
-      : y < 1900 || y > 2026 ? '年份范围：1900–2026'
+      : y < 1940 || y > 2030 ? '年份范围：1940–2030'
       : '',
     month: !form.month ? '请选择月份' : '',
     day: !form.day ? '请选择日期'
-      : form.year && form.month && !isValidDate(y, m, d) ? `${m}月没有${d}日`
+      : form.year && form.month && !isValidDate(y, m, d) ? (form.calendarMode === 'lunar' ? '阴历日期不合法' : `${m}月没有${d}日`)
       : '',
   };
   const hasError = Object.values(errors).some(Boolean);
+
+  // 农历模式下用 lunar-javascript 校验日期合法性（校验函数在 share.ts）
+  const lunarValid = form.calendarMode === 'lunar' && form.year && form.month && form.day
+    ? validateLunarDate(parseInt(form.year), parseInt(form.month), form.isLeapMonth, parseInt(form.day))
+    : true;
 
   // ─── 完成度（用于进度条） ────────────────────────────────
   const steps = [
@@ -102,12 +184,14 @@ export default function BirthForm({ onSubmit, loading, initialData, onFormSave, 
   const completedSteps = steps.filter(Boolean).length;
 
   // ─── Summary chip：全部必填完成后显示 ───────────────────
-  const showSummary = steps[0] && steps[2] && !hasError;
+  const showSummary = steps[0] && steps[2] && !hasError && lunarValid;
   const summaryText = showSummary
     ? [
-        `${y}年${m}月${d}日`,
+        form.calendarMode === 'lunar'
+          ? `${y}年${form.isLeapMonth ? '闰' : ''}${m}月${d}日（阴历）`
+          : `${y}年${m}月${d}日`,
         form.city || (form.province ? form.province : ''),
-        form.unknownTime ? '时辰不详' : `${SHICHEN_NAMES[branch]}时`,
+        form.unknownTime ? '时辰不详' : (form.shichenMode ? `${SHICHEN_NAMES[form.shichenIndex]}时` : `${SHICHEN_NAMES[branch]}时`),
         form.gender === 'male' ? '男' : '女',
       ].filter(Boolean).join(' · ')
     : '';
@@ -128,7 +212,7 @@ export default function BirthForm({ onSubmit, loading, initialData, onFormSave, 
     e.preventDefault();
     setSubmitAttempted(true);
     setTouched({ year: true, month: true, day: true });
-    if (hasError) return;
+    if (hasError || !lunarValid) return;
     onFormSave?.({ ...form });
     // 统一走 lib/ziwei/share.ts 的转换：它负责晚子时换日（23:00–23:59 按次日排盘）。
     // 在这里手拼 BirthInfo 会绕过这条规则，使 /chart 与 /heming 对同一份输入排出相差一天的盘。
@@ -200,6 +284,72 @@ export default function BirthForm({ onSubmit, loading, initialData, onFormSave, 
         ── 输入生辰八字 ──
       </h3>
 
+      {/* ── 常用命主（localStorage 持久化，点击秒填+秒起盘） ── */}
+      <motion.div
+        initial={{ opacity: 0, height: 0 }}
+        animate={{ opacity: 1, height: 'auto' }}
+        style={{ marginBottom: '16px' }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
+          <span style={{ fontSize: '10px', color: labelClr, letterSpacing: '0.1em', whiteSpace: 'nowrap' }}>常用命主</span>
+          <div style={{ flex: 1, display: 'flex', gap: '6px', flexWrap: 'wrap', minHeight: '22px', alignItems: 'center' }}>
+            {savedPersons.length === 0 ? (
+              <span style={{ fontSize: '10px', color: isDark ? 'rgba(165,185,210,0.55)' : 'rgba(140,100,20,0.4)' }}>
+                还没有常用命主——填好出生信息后点右侧「＋ 存当前」，下次点一下即可秒起盘
+              </span>
+            ) : null}
+            {savedPersons.map(p => (
+              <motion.span
+                key={p.id}
+                whileHover={{ scale: 1.04 }}
+                whileTap={{ scale: 0.96 }}
+                title={`${p.name} · 点击载入并起盘`}
+                style={{
+                  display: 'inline-flex', alignItems: 'center', gap: '5px',
+                  padding: '4px 10px', borderRadius: '999px', fontSize: '11px',
+                  border: `1px solid ${inputBorder}`,
+                  background: inputBg, color: inputClr, cursor: 'pointer',
+                  transition: 'all 0.2s',
+                }}
+              >
+                <span onClick={() => loadPerson(p)}>{p.name}</span>
+                <span
+                  onClick={(e) => { e.stopPropagation(); removePerson(p.id); }}
+                  style={{ fontSize: '9px', color: isDark ? 'rgba(200,150,150,0.8)' : 'rgba(180,80,80,0.7)', lineHeight: 1 }}
+                  title="删除"
+                >×</span>
+              </motion.span>
+            ))}
+          </div>
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.95 }}
+            onClick={saveCurrent}
+            disabled={!form.year || !form.month || !form.day}
+            style={{
+              padding: '4px 10px', borderRadius: '999px', fontSize: '10px',
+              border: `1px dashed ${!form.year || !form.month || !form.day ? inputBorder : 'rgba(180,120,20,0.45)'}`,
+              background: 'transparent', color: !form.year || !form.month || !form.day ? labelClr : goldText,
+              cursor: !form.year || !form.month || !form.day ? 'not-allowed' : 'pointer',
+              whiteSpace: 'nowrap', transition: 'all 0.2s',
+            }}
+            title="把当前表单存为常用命主（填好出生日期后可用）"
+          >
+            ＋ 存当前
+          </motion.button>
+        </div>
+        {saveToast && (
+          <motion.span
+            initial={{ opacity: 0, y: -4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0 }}
+            style={{ fontSize: '10px', color: goldText, marginTop: '4px', display: 'block' }}
+          >
+            ✓ {saveToast}
+          </motion.span>
+        )}
+      </motion.div>
+
       {/* ── 进度条 ── */}
       <div style={{ display: 'flex', gap: '4px', marginBottom: '20px' }}>
         {steps.map((done, i) => (
@@ -226,9 +376,34 @@ export default function BirthForm({ onSubmit, loading, initialData, onFormSave, 
         />
       </div>
 
-      {/* ── 出生日期 ── */}
+      {/* ── 出生日期（公历/农历切换） ── */}
       <div style={{ marginBottom: '16px' }}>
-        <label style={{ display: 'block', fontSize: '11px', color: labelClr, marginBottom: '6px', letterSpacing: '0.05em' }}>出生日期（公历）</label>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+          <label style={{ fontSize: '11px', color: labelClr, letterSpacing: '0.05em' }}>
+            出生日期（{form.calendarMode === 'lunar' ? '阴历' : '阳历'}）
+          </label>
+          <div style={{ display: 'flex', gap: '4px' }}>
+            {(['solar', 'lunar'] as const).map(mode => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => setForm({ ...form, calendarMode: mode })}
+                style={{
+                  padding: '3px 10px',
+                  fontSize: '10px',
+                  borderRadius: '8px',
+                  border: `1px solid ${form.calendarMode === mode ? 'rgba(180,120,20,0.5)' : inputBorder}`,
+                  background: form.calendarMode === mode ? 'rgba(180,120,20,0.1)' : 'transparent',
+                  color: form.calendarMode === mode ? goldText : labelClr,
+                  cursor: 'pointer',
+                  transition: 'all 0.2s',
+                }}
+              >
+                {mode === 'solar' ? '阳历' : '阴历'}
+              </button>
+            ))}
+          </div>
+        </div>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '8px' }}>
           <div>
             <select
@@ -238,7 +413,7 @@ export default function BirthForm({ onSubmit, loading, initialData, onFormSave, 
               required
             >
               <option value="">年份</option>
-              {Array.from({ length: 127 }, (_, i) => 2026 - i).map(yr => (
+              {Array.from({ length: 91 }, (_, i) => 2030 - i).map(yr => (
                 <option key={yr} value={String(yr)}>{yr}</option>
               ))}
             </select>
@@ -253,24 +428,35 @@ export default function BirthForm({ onSubmit, loading, initialData, onFormSave, 
             >
               <option value="">月份</option>
               {Array.from({ length: 12 }, (_, i) => i + 1).map(mo => (
-                <option key={mo} value={String(mo)}>{mo} 月</option>
+                <option key={mo} value={String(mo)}>{form.calendarMode === 'lunar' ? `${mo} 月` : `${mo} 月`}</option>
               ))}
             </select>
+            {form.calendarMode === 'lunar' && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: '4px', marginTop: '4px', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={form.isLeapMonth}
+                  onChange={e => setForm({ ...form, isLeapMonth: e.target.checked })}
+                  style={{ width: '12px', height: '12px', borderRadius: '3px', cursor: 'pointer' }}
+                />
+                <span style={{ fontSize: '9px', color: isDark ? 'rgba(165,185,210,0.7)' : 'rgba(140,100,20,0.45)' }}>闰月</span>
+              </label>
+            )}
             <FieldError msg={showErr('month') ? errors.month : ''} />
           </div>
           <div>
             <select
               value={form.day}
               onChange={e => { setForm({ ...form, day: e.target.value }); setTouched(t => ({ ...t, day: true })); }}
-              style={showErr('day') && errors.day ? errorInputStyle : inputStyle}
+              style={showErr('day') && (errors.day || !lunarValid) ? errorInputStyle : inputStyle}
               required
             >
               <option value="">日期</option>
-              {Array.from({ length: 31 }, (_, i) => i + 1).map(dy => (
+              {Array.from({ length: form.calendarMode === 'lunar' ? 30 : 31 }, (_, i) => i + 1).map(dy => (
                 <option key={dy} value={String(dy)}>{dy} 日</option>
               ))}
             </select>
-            <FieldError msg={showErr('day') ? errors.day : ''} />
+            <FieldError msg={showErr('day') ? (errors.day || (form.calendarMode === 'lunar' && !lunarValid ? '阴历日期不合法' : '')) : ''} />
           </div>
         </div>
       </div>
@@ -330,42 +516,90 @@ export default function BirthForm({ onSubmit, loading, initialData, onFormSave, 
         </AnimatePresence>
       </div>
 
-      {/* ── 出生时间 ── */}
+      {/* ── 出生时间（精确时分 / 十二时辰切换） ── */}
       <div style={{ marginBottom: '16px' }}>
-        <label style={{ display: 'block', fontSize: '11px', color: labelClr, marginBottom: '6px', letterSpacing: '0.05em' }}>出生时间（北京时间）</label>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+          <label style={{ fontSize: '11px', color: labelClr, letterSpacing: '0.05em' }}>出生时间（北京时间）</label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '5px', cursor: 'pointer', fontSize: '10px', color: labelClr }}>
+            <input
+              type="checkbox"
+              checked={form.shichenMode}
+              onChange={e => setForm({ ...form, shichenMode: e.target.checked })}
+              style={{ width: '13px', height: '13px', borderRadius: '4px', cursor: 'pointer' }}
+            />
+            按十二时辰
+          </label>
+        </div>
         <div style={{ borderRadius: '14px', padding: '12px', background: panelBg, border: `1px solid ${panelBorder}`, opacity: form.unknownTime ? 0.45 : 1, pointerEvents: form.unknownTime ? 'none' : 'auto', transition: 'opacity 0.2s' }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginBottom: '8px' }}>
-            <select
-              value={form.clockHour}
-              onChange={e => setForm({ ...form, clockHour: e.target.value })}
-              style={inputStyle}
-            >
-              {Array.from({ length: 24 }, (_, i) => i).map(h => (
-                <option key={h} value={String(h)}>{h.toString().padStart(2, '0')} 时</option>
-              ))}
-            </select>
-            <select
-              value={form.clockMinute}
-              onChange={e => setForm({ ...form, clockMinute: e.target.value })}
-              style={inputStyle}
-            >
-              {Array.from({ length: 60 }, (_, i) => i).map(min => (
-                <option key={min} value={String(min)}>{min.toString().padStart(2, '0')} 分</option>
-              ))}
-            </select>
-          </div>
-          {/* 真太阳时结果 */}
-          <div style={{ textAlign: 'center', padding: '4px 0' }}>
-            <span style={{ fontSize: '10px', color: isDark ? 'rgba(170,195,220,0.75)' : 'rgba(140,100,20,0.5)' }}>真太阳时 → </span>
-            <span style={{ fontSize: '15px', color: goldText, fontWeight: 600, letterSpacing: '0.08em' }}>
-              {SHICHEN_NAMES[branch]}时
-            </span>
-            {shichenInfo && (
-              <span style={{ fontSize: '10px', color: isDark ? 'rgba(170,195,220,0.75)' : 'rgba(140,100,20,0.5)', marginLeft: '4px' }}>
-                （{shichenInfo.range}）
-              </span>
-            )}
-          </div>
+          {form.shichenMode ? (
+            /* 十二时辰选择 */
+            <div>
+              <select
+                value={String(form.shichenIndex)}
+                onChange={e => setForm({ ...form, shichenIndex: parseInt(e.target.value) })}
+                style={inputStyle}
+              >
+                {SHICHEN.map((sc, i) => (
+                  <option key={i} value={String(i)}>
+                    {sc.name}（{sc.range}）
+                  </option>
+                ))}
+              </select>
+              <div style={{ textAlign: 'center', padding: '6px 0 2px' }}>
+                <span style={{ fontSize: '10px', color: isDark ? 'rgba(170,195,220,0.75)' : 'rgba(140,100,20,0.5)' }}>已选时辰 → </span>
+                <span style={{ fontSize: '15px', color: goldText, fontWeight: 600, letterSpacing: '0.08em' }}>
+                  {SHICHEN[form.shichenIndex].name}
+                </span>
+                <span style={{ fontSize: '10px', color: isDark ? 'rgba(170,195,220,0.75)' : 'rgba(140,100,20,0.5)', marginLeft: '4px' }}>
+                  （{SHICHEN[form.shichenIndex].range}）
+                </span>
+              </div>
+            </div>
+          ) : (
+            /* 精确时分选择 */
+            <div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginBottom: '8px' }}>
+                <select
+                  value={form.clockHour}
+                  onChange={e => setForm({ ...form, clockHour: e.target.value })}
+                  style={inputStyle}
+                >
+                  {Array.from({ length: 24 }, (_, i) => i).map(h => (
+                    <option key={h} value={String(h)}>{h.toString().padStart(2, '0')} 时</option>
+                  ))}
+                </select>
+                <select
+                  value={form.clockMinute}
+                  onChange={e => setForm({ ...form, clockMinute: e.target.value })}
+                  style={inputStyle}
+                >
+                  {Array.from({ length: 60 }, (_, i) => i).map(min => (
+                    <option key={min} value={String(min)}>{min.toString().padStart(2, '0')} 分</option>
+                  ))}
+                </select>
+              </div>
+              {/* 真太阳时结果 */}
+              <div style={{ textAlign: 'center', padding: '4px 0' }}>
+                {form.calendarMode === 'lunar' ? (
+                  <span style={{ fontSize: '10px', color: isDark ? 'rgba(170,195,220,0.75)' : 'rgba(140,100,20,0.5)' }}>
+                    阴历输入将自动转为阳历后排盘
+                  </span>
+                ) : (
+                  <>
+                    <span style={{ fontSize: '10px', color: isDark ? 'rgba(170,195,220,0.75)' : 'rgba(140,100,20,0.5)' }}>真太阳时 → </span>
+                    <span style={{ fontSize: '15px', color: goldText, fontWeight: 600, letterSpacing: '0.08em' }}>
+                      {SHICHEN_NAMES[branch]}时
+                    </span>
+                    {shichenInfo && (
+                      <span style={{ fontSize: '10px', color: isDark ? 'rgba(170,195,220,0.75)' : 'rgba(140,100,20,0.5)', marginLeft: '4px' }}>
+                        （{shichenInfo.range}）
+                      </span>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          )}
         </div>
         <label style={{ display: 'flex', alignItems: 'center', gap: '7px', marginTop: '8px', cursor: 'pointer' }}>
           <input

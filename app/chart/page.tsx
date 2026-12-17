@@ -10,7 +10,7 @@ import type { BirthInfo, ZiweiChart, Palace } from '@/lib/ziwei/types';
  * 命盘页 —— 开源版「排盘引擎 Demo」
  *
  * 这是一个最小可运行示例：用本仓库的排盘引擎 generateChart() 配合基础 UI
- * 组件，渲染一张完整紫微命盘 + 基础解读，并支持本命 / 大限 / 流年切换。
+ * 组件，渲染一张完整紫微天机 + 基础解读，并支持本命 / 大限 / 流年切换。
  *
  * 说明：线上商业版的完整交互界面（重设计的新 UI、AI 流式解读、合盘、分享
  * 卡片等）不在开源范围内；但排盘内核——安星算法、四化、格局识别、古籍库——
@@ -55,6 +55,7 @@ export default function ChartPage() {
           gap: 20, marginTop: 16, alignItems: 'start',
         }}
       >
+        {/* 命盘在左，解读面板在右 */}
         <ChartBoard chart={chart} onPalaceSelect={setSelectedPalace} />
         <InsightPanel chart={chart} selectedPalace={selectedPalace} />
       </div>
